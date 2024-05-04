@@ -330,3 +330,286 @@ webpackJsonp(
    - 不值得去配置的：
      - 优化开发体验
      - 开发环境才需要的配置
+
+#### 开发过程
+
+### 优化开发体验
+
+#### 自动刷新 -> 模块热更新：
+
+1. 实时预览反应更快，等待时间更短
+2. 不刷新浏览器能保留当前网页的运行状态
+
+想开启热更新，首先需要在入口文件进行配置：
+
+```js
+// 入口文件
+if (module.hot) {
+  module.hot.accept(["./App"], () => {
+    render(<App />, document.getElementById("app"));
+  });
+}
+```
+
+模块热更新机制：
+
+1. 当子模块发生更新时，更新事件会一层层往上传递，也就是从 App.js 文件传递到 main.js 文件， 直到有某层的文件接受了当前变化的模块，也就是 main.js 文件中定义的 module.hot.accept(['./App'], callback)， 这时就会调用 callback 函数去执行自定义逻辑。
+2. 如果事件一直往上抛到最外层都没有文件接受它，就会直接刷新网页。
+
+Webpack 的热模块替换（Hot Module Replacement，HMR）是一种功能，它可以在应用程序运行时替换、添加或删除模块，而无需进行完全刷新。这个过程是通过以下步骤实现的：
+
+1. 当源代码发生变化时，Webpack 会重新编译修改的模块，然后生成一个新的模块版本。
+2. Webpack 通过 WebSocket 连接将新的模块版本发送到浏览器端的 HMR 运行时。
+3. HMR 运行时接收到新的模块版本后，会使用这个新的模块版本替换旧的模块。
+4. 如果模块的热替换处理函数（通常是 module.hot.accept 函数）存在，HMR 运行时会调用这个函数，通知应用程序模块已经更新。
+5. 应用程序在热替换处理函数中可以决定如何处理模块的更新。例如，如果是一个 React 组件，应用程序可以重新渲染这个组件，从而使页面显示新的内容。
+
+最简单的方式：
+
+直接在命令里面加上 `webpack-dev-server --hot` 即可开启热更新。
+
+该参数相当于是做了：
+
+```js
+const HotModuleReplacementPlugin = require("webpack/lib/HotModuleReplacementPlugin");
+module.exports = {
+  plugins: [new HotModuleReplacementPlugin()],
+  devServer: {
+    hot: true,
+  },
+};
+```
+
+当然如果你想要更加定制化的控制，你需要在 webpack 配置进行额外配置：
+
+```js
+const HotModuleReplacementPlugin = require("webpack/lib/HotModuleReplacementPlugin");
+module.exports = webpackMerge(baseConfig, {
+  plugins: [new HotModuleReplacementPlugin()],
+  devServer: {
+    // 每次构建时候自动打开浏览器并访问网址
+    open: true,
+    // 开启热更新
+    hot: true,
+    // 设置静态资源地址如：/public，从这获取你想要的一些外链资源，图片。
+    contentBase: DIST_PATH,
+    // 设置端口号
+    port: 9000,
+    // 将热更新代码注入到模块中
+    inline: true,
+    // 如果你希望服务器外部可访问
+    host: "0.0.0.0",
+    // 设置 proxy 代理
+    proxy: {
+      context: ["/api"],
+      target: "//www.proxy.com",
+      pathRewrite: { "^/api": "" },
+    },
+    // 设置 https
+    https: true,
+  },
+});
+```
+
+#### 减少构建时间
+
+在大型应用减少每次构建的时间十分重要，动不动几十秒的编译时间令人发指，我在经过一些实践，总结下面一些方式，至少可以让你的编译速度快 1-2 倍。
+
+1. 减小模块查找范围，缩小 Babel 的编译范围，并使用 webpack cache 缓存模块。
+2. 使用 DLLPlugin 预先打包好第三方库。
+3. 使用 Happypack 加速构建
+4. 不用使用 webpack css 模块化方案
+
+首先第一点：缩小 Babel 的编译范围，并使用 webpack cache 缓存模块。
+
+```js
+module.exports = {
+  // 减小模块的查找范围
+  resolve: {
+    modules: [path.resolve(__dirname, "node_modules")],
+  },
+  module: {
+    rules: [
+      {
+        test: /\.js?$/,
+        use: [
+          {
+            loader: "babel-loader",
+            query: {
+              // 将 babel 编译过的模块缓存在 webpack_cache 目录下，下次优先复用
+              cacheDirectory: "./webpack_cache/",
+            },
+          },
+        ],
+        // 减少 babel 编译范围，忘记设置会让 webpack 编译慢上好几倍
+        include: path.resolve(__dirname, "src"),
+      },
+    ],
+  },
+};
+```
+
+通过这步可以快上好几秒，另外你可以使用 DLLPlugin 预先打包好第三方库，避免每次都要去编译。开启 DLLPlugin 需要你额外配置一份 webpack 配置。
+
+```js
+// dll.config.js
+const webpack = require("webpack");
+const path = require("path");
+const DllPlugin = require("webpack/lib/DllPlugin");
+const vendors = [
+  "react",
+  "react-dom",
+  "react-router",
+  "redux",
+  "react-redux",
+  "jquery",
+  "antd",
+  "lodash",
+];
+module.exports = {
+  entry: {
+    dll: vendors,
+  },
+  output: {
+    filename: "[name].js",
+    path: path.resolve(__dirname, "public"),
+    library: "__[name]__lib",
+  },
+  plugins: [
+    new DllPlugin({
+      name: "__[name]__lib",
+      path: path.join(__dirname, "build", "[name].manifest.json"),
+    }),
+  ],
+};
+```
+
+运行则会在 public 目录下得到 `dll.js` 和 `dll.manifest.json` 文件，然后需要在开发配置文件中关联。
+
+```js
+const webpack = require("webpack");
+
+module.exports = webpackMerge(baseConfig, {
+  plugins: [
+    new DllReferencePlugin({
+      manifest: require("./public/dll.manifest.json"),
+    }),
+  ],
+});
+```
+
+另外需要在你的 html 模板里面引入 dll.js，webpack 不会自动帮你引入，用好这一步编译速度应该能快一倍左右的时间。
+
+第三点就是使用 happypack 开启多核构建，webpack 之所以慢，是因为由于有大量文件需要解析和处理，构建是文件读写和计算密集型的操作，特别是当文件数量变多后，webpack 构建慢的问题会显得严重。 也就是说 Webpack 需要处理的任务需要一件件挨着做，不能多个事情一起做。
+
+在整个 webpack 构建流程中，最耗时的流程可能就是 loader 对文件的转换操作了，因为要转换的文件数据巨多，而且这些转换操作都只能一个个挨着处理。 Happypack 的核心原理就是把这部分任务分解到多个进程去并行处理，从而减少了总的构建时间。
+
+需要配置哪些 loader 使用 Happypack 就要改写那些配置，比如你想要修改 babel 为多核编译:
+
+```js
+module.exports = {
+  module: {
+    rules: [
+      {
+        test: /\.js?$/,
+        use: ["happypack/loader?id=babel"],
+        include: path.resolve(__dirname, "src"),
+      },
+    ],
+  },
+  plugins: [
+    new HappyPack({
+      id: "babel",
+      loaders: [
+        {
+          loader: "babel-loader",
+          query: {
+            cacheDirectory: "./webpack_cache/",
+          },
+        },
+      ],
+    }),
+  ],
+};
+```
+
+设置 `id=babel`，webpack 会去找 plugins 中的 id 为 babel 的插件进行处理。配置其它的 loader 的方式也是类似，不过需要注意的是有的 loader 不支持多核编译。通过这一步应该至少能让你的编译速度快 1/3。
+
+最后一点是不要使用 webpack 里 css 模块化方案，我这里指的模块化指的是 css-loader 提供的模块化方式，我们先来看下它是怎么做的，首先它需要在你的 loader 中进行额外配置。
+
+```js
+module.exports = webpackMerge(baseConfig, {
+  module: {
+    rules: [
+      {
+        test: /\.css/,
+        use:       [
+          'style-loader',
+          {
+            loader: 'css-loader',
+            options: {
+              // 开启 css 模块
+              modules: true,
+              // 设置命名格式
+              localIdentName: '[name]__[hash:base64:5]'
+            }
+          }
+        ]
+      },
+    ]
+  },
+}
+```
+
+如果通过这种 css 模块化的方式，意味着你在写 React 组件的时候，需要这样去设置：
+
+```js
+import styles from "./index.css";
+
+class Index extends React.Component {
+  render() {
+    return (
+      <div className={styles.recursive}>
+        xxxx
+        <h1 className={styles.header}></h1>
+      </div>
+    );
+  }
+}
+export default Index;
+```
+
+它相当于是在输出 css 文件的时候做了一层原名称到新名称的一次转化来保证 css 模块化的特性，输出的值就像这样：
+
+```
+Object {
+  recursive: 'recursive__abc53xxxx',
+  xxxxx: 'xxxxx__def884xxx',
+}
+```
+
+这样做不好的点在哪：
+
+1. 类名只能以驼峰式的形式出现，且每个类名需要额外添加到 React 组件当中
+2. 编译速度慢的坑爹，如果你的应用中有大量的样式(数以万计)需要去解析，编译的时间至少增加一倍以上。
+
+所以如果想要使用 css 模块化的可以尽量选择其它方案，比如 styledComponents 或者自己添加命名空间等等。
+
+#### 发布上线
+
+##### 高效利用浏览器缓存
+
+1. 在多页面应用中，我们需要将公共模块进行拆包，比如 header，footer，以及一些公共区域等等，这样页面在我们的网站中进行跳转的时候由于这些公共模块存在于缓存当中，就可以直接进行加载，而不是再通过网络请求。
+2. 分离业务代码和第三方的代码：之所以将业务代码和第三方代码分离出来，是因为业务代码更新频率高，而第三方代码更新迭代速度慢，所以我们将第三方代码(库，框架)进行抽离，这样可以充分利用浏览器的缓存来加载第三方库。
+3. 从 js 中抽离 css，使得 css 样式和 js 逻辑相对独立，这样我们在修改样式或者页面的逻辑的时候它们将互不影响到各自的缓存。
+4. 抽离异步加载的内容，比如路由切割，与首屏渲染无关的内容等等。
+5. 生成稳定的 hash 值，代码修改实现 hash 值变化最小，即代码修改只影响到其对应的文件 hash 值，而不要去影响到其它文件的 hash 值。
+
+##### 减小打包体积
+
+- tree shaking
+- scope hoisting
+
+##### 压缩代码
+
+##### 输入分析（确定下一步打包思路）
